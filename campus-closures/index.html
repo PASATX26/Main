@@ -78,6 +78,15 @@ h2{font-family:var(--caps);font-weight:700;font-size:15px;letter-spacing:.1em;te
 #chart svg{width:100%;height:auto}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--ink);margin-top:10px}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.mapanim{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 10px}
+.playbtn{font:inherit;font-size:14px;background:var(--navy);color:#fff;border:1px solid var(--navy);border-radius:3px;padding:0 14px;min-height:33px;cursor:pointer;white-space:nowrap}
+.playbtn:hover{background:#2b2d3d}
+.playbtn:focus-visible,.linkbtn:focus-visible,#scrub:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+#scrub{flex:1 1 220px;max-width:420px;accent-color:var(--red)}
+#scrubLab{font-size:14px;color:var(--ink);min-width:150px}
+.linkbtn{font:inherit;font-size:13px;background:none;border:0;color:var(--red);text-decoration:underline;cursor:pointer;padding:4px 0}
+.yearbadge{font-family:var(--display);font-size:34px;line-height:1;color:var(--navy);background:rgba(255,255,255,.88);padding:6px 12px 8px;border-radius:3px;box-shadow:0 1px 4px rgba(0,0,0,.15);pointer-events:none}
+.yearbadge small{display:block;font-family:var(--sans);font-size:11px;color:var(--muted);margin-top:3px;letter-spacing:.02em}
 .mapnote{font-size:13px;color:var(--muted);margin-top:6px}
 
 /* context panel */
@@ -226,6 +235,12 @@ footer a{color:#fff}
     <section class="card mapcard" aria-labelledby="hMap">
       <h2 id="hMap">Where campuses closed</h2>
       <p class="sub" id="mapSub">Dot size reflects enrollment in the campus’s final year. Select a dot for details.</p>
+      <div class="mapanim">
+        <button type="button" id="play" class="playbtn" aria-label="Play the selected school years on the map">▶ Play years</button>
+        <input type="range" id="scrub" min="0" max="1" step="1" value="1" aria-label="School year shown on the map">
+        <span id="scrubLab" aria-live="polite"></span>
+        <button type="button" id="showAll" class="linkbtn" hidden>Show all years</button>
+      </div>
       <div id="map" role="region" aria-label="Map of closed campuses"></div>
       <div class="legend" id="legend"></div>
       <div class="mapnote" id="mapnote"></div>
@@ -322,7 +337,7 @@ fShow.onchange = () => { const v = fShow.value; state.open = v === 'open' || v =
 document.getElementById('q').oninput = e => { state.q = e.target.value.trim().toLowerCase(); renderTable(); };
 document.getElementById('reset').onclick = () => {
   Object.assign(state, {region:'All', from:DEFAULT_FROM, to:M.latest_year, level:'All', district:'', ren:false, open:false, view:'counts', q:'', sel:null});
-  fShow.value = 'closed'; document.getElementById('q').value = ''; render(true);
+  fShow.value = 'closed'; document.getElementById('q').value = ''; showAllBtn.click(); render(true);
 };
 
 const cats = () => ['closed', ...(state.ren ? ['renumbered'] : [])];
@@ -640,6 +655,58 @@ function focusCampus(id) {
 }
 
 // ---------- render ----------
+// ---------- map animation ----------
+// Steps through the selected school years. Each step shows that year's campuses at full strength,
+// earlier years faded, later years hidden. It only changes the dots, so snapping to a metro or
+// district (filters or map clicks) keeps playing in the new view.
+const anim = {year: null, timer: null};
+const playBtn = document.getElementById('play'), scrub = document.getElementById('scrub'),
+      scrubLab = document.getElementById('scrubLab'), showAllBtn = document.getElementById('showAll');
+const YearBadge = L.Control.extend({ options:{position:'topright'},
+  onAdd() { this._div = L.DomUtil.create('div', 'yearbadge'); this._div.style.display = 'none'; return this._div; } });
+const yearBadge = new YearBadge().addTo(map);
+function applyFrame() {
+  const y = anim.year;
+  Object.values(markers).forEach(mk => {
+    const cy = mk._c.y;
+    if (y != null && cy > y) { if (dotLayer.hasLayer(mk)) dotLayer.removeLayer(mk); return; }
+    if (!dotLayer.hasLayer(mk)) dotLayer.addLayer(mk);
+    if (y != null && cy < y) mk.setStyle({...mk._base, opacity:.35, fillOpacity: mk._c.cat === 'opened' ? .5 : .28});
+    else mk.setStyle(mk._base);
+  });
+  const b = yearBadge._div;
+  if (y == null) { b.style.display = 'none'; }
+  else {
+    const nC = Object.values(markers).filter(mk => mk._c.y === y && mk._c.cat !== 'opened').length,
+          nO = Object.values(markers).filter(mk => mk._c.y === y && mk._c.cat === 'opened').length;
+    b.innerHTML = `${sy(y)}<small>${nC} closed${state.open ? ` · ${nO} opened` : ''} on the map</small>`; b.style.display = '';
+  }
+  scrubLab.textContent = y == null ? `All years, ${yearsLabel()}` : `Showing ${sy(y)}; earlier years faded`;
+  showAllBtn.hidden = y == null;
+}
+function stopAnim() { clearInterval(anim.timer); anim.timer = null; playBtn.textContent = anim.year === state.to ? '↻ Replay' : '▶ Play years'; }
+function step() {
+  if (anim.year >= state.to) { stopAnim(); return; }
+  anim.year++; scrub.value = anim.year; applyFrame();
+}
+playBtn.onclick = () => {
+  if (anim.timer) { stopAnim(); return; }
+  if (anim.year == null || anim.year >= state.to) anim.year = state.from; else anim.year++;
+  scrub.value = anim.year; applyFrame();
+  playBtn.textContent = '❚❚ Pause'; anim.timer = setInterval(step, 1300);
+};
+scrub.oninput = () => { if (anim.timer) stopAnim(); anim.year = +scrub.value; applyFrame(); playBtn.textContent = '▶ Play years'; };
+showAllBtn.onclick = () => { if (anim.timer) clearInterval(anim.timer); anim.timer = null; anim.year = null; scrub.value = state.to; applyFrame(); playBtn.textContent = '▶ Play years'; };
+function syncAnim() {
+  scrub.min = state.from; scrub.max = state.to;
+  const single = state.from === state.to;
+  playBtn.disabled = scrub.disabled = single; playBtn.style.opacity = single ? .45 : '';
+  if (anim.year != null) anim.year = Math.min(Math.max(anim.year, state.from), state.to);
+  if (single) { if (anim.timer) clearInterval(anim.timer); anim.timer = null; anim.year = null; }
+  scrub.value = anim.year ?? state.to;
+  applyFrame();
+}
+
 function render(refit) {
   fRegion.value = state.region; fLevel.value = state.level;
   fFrom.value = state.from; fTo.value = state.to; fillDistricts();
@@ -677,7 +744,7 @@ function render(refit) {
       if (state.sel === c.id) { clearSel(); return; }
       state.sel = c.id; document.querySelectorAll('#list tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.id === c.id)); });
     mk.on('popupclose', () => { if (!selBusy && state.sel === c.id) setTimeout(() => { if (state.sel === c.id && !mk.isPopupOpen()) clearSel(); }, 0); });
-    mk.addTo(dotLayer); markers[c.id] = mk;
+    mk._c = c; mk._base = style; mk.addTo(dotLayer); markers[c.id] = mk;
   });
   const shown = [...rows, ...(state.open ? openRows : [])], missing = shown.filter(c => c.lat == null).length;
   document.getElementById('mapnote').textContent = missing ? `${missing} campus${missing===1?' is':'es are'} listed in the table but not mapped (no location on file yet, mostly very new campuses).` : '';
@@ -687,6 +754,7 @@ function render(refit) {
   distLayer.setStyle(f => distStyle(f.properties.district_id));
 
   if (refit) fitCurrent();
+  syncAnim();
 
 
   tableRows = [...rows, ...(state.open ? openRows : [])]; renderTable();
